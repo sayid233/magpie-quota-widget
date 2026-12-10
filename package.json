@@ -4,7 +4,7 @@
   "title": "Magpie Quotas",
   "description": "Display remaining quota percentages for connected Magpie providers in Raycast Root Search.",
   "icon": "extension-icon.png",
-  "author": "sayid233",
+  "author": "lelandofoz",
   "categories": [
     "Developer Tools",
     "Productivity"
