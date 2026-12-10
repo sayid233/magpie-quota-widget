@@ -14,7 +14,10 @@ declare type Preferences = ExtensionPreferences
 
 declare namespace Preferences {
   namespace Widgets {
-    export type MagpieQuotas = ExtensionPreferences & {}
+    export type MagpieQuotas = ExtensionPreferences & {
+  /** Percentage Display Mode - Choose whether percentage quotas show remaining or used amount */
+  "quotaDisplayMode": "remaining" | "used"
+}
   }
 }
 

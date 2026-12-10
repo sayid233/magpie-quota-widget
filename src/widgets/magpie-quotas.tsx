@@ -1,4 +1,11 @@
-import { Action, ActionPanel, Color, Icon, Widget } from "@raycast/api";
+import {
+  Action,
+  ActionPanel,
+  Color,
+  Icon,
+  Widget,
+  getPreferenceValues,
+} from "@raycast/api";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,13 +15,18 @@ import {
   MAGPIE_CACHE_DIR,
   MAGPIE_CONFIG_DIR,
   type MagpieSnapshot,
+  type ProviderQuotaItem,
+  type QuotaDisplayMode,
   loadMagpieQuotas,
 } from "../lib/magpie";
 
-function getGaugeColor(fraction?: number): Color {
-  if (fraction === undefined) return Color.SecondaryText;
-  if (fraction <= 0.1) return Color.Red;
-  if (fraction <= 0.3) return Color.Orange;
+function getGaugeColor(item: ProviderQuotaItem): Color {
+  if (item.kind === "balance") {
+    return item.isZeroBalance ? Color.Red : Color.SecondaryText;
+  }
+  if (item.remainingFraction === undefined) return Color.SecondaryText;
+  if (item.remainingFraction <= 0.1) return Color.Red;
+  if (item.remainingFraction <= 0.3) return Color.Orange;
   return Color.Green;
 }
 
@@ -42,13 +54,17 @@ function openMagpieApp(): void {
 }
 
 export default function MagpieQuotasWidget() {
+  const preferences = getPreferenceValues<Preferences.Widgets.MagpieQuotas>();
+  const displayMode: QuotaDisplayMode =
+    preferences.quotaDisplayMode === "used" ? "used" : "remaining";
+
   const [snapshot, setSnapshot] = useState<MagpieSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const reload = useCallback(() => {
     try {
-      const next = loadMagpieQuotas();
+      const next = loadMagpieQuotas(displayMode);
       setSnapshot(next);
       setError(null);
     } catch (err) {
@@ -58,7 +74,7 @@ export default function MagpieQuotasWidget() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [displayMode]);
 
   useEffect(() => {
     reload();
@@ -151,7 +167,7 @@ export default function MagpieQuotasWidget() {
           icon={item.icon}
           fraction={item.fraction}
           value={item.value}
-          color={getGaugeColor(item.fraction)}
+          color={getGaugeColor(item)}
           isStale={item.isStale}
         />
       ))}

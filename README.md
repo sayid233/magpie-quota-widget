@@ -4,7 +4,8 @@ A minimal [Raycast Widget](https://developers.raycast.com/api-reference/widget) 
 
 ## Features
 
-- **Clean ring gauges (`Widget.Gauges`)**: shows only each connected provider's icon, name, and remaining quota percentage (`> 30%` green, `10%–30%` orange, `≤ 10%` red).
+- **Clean ring gauges (`Widget.Gauges`)**: shows only each connected provider's icon, name, and quota reading — percentage for plan-based providers (`> 30%` green, `10%–30%` orange, `≤ 10%` red) and balance with Magpie's exact unit (e.g., `¥5.60`, `$12.34`) for pay-as-you-go providers.
+- **Configurable percentage display**: switch between **Remaining (%)** and **Used (%)** directly in the widget's settings (**Configure Widget** / **Manage Widgets**).
 - **Local-only reads**: reads Magpie's local cache/config files (`~/.cache/magpie/providers-state.json`, `~/.config/magpie/providers.json`, `~/.config/magpie/quotas.json`) without calling upstream provider APIs or triggering extra quota polls.
 - **Auto-filtered connected providers**: automatically shows enabled & ready providers and merges multi-account providers into one gauge (preferring the active account).
 - **Live updates**: refreshes automatically on local file changes while visible, plus a `1m` background refresh interval when hidden.

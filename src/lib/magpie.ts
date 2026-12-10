@@ -15,10 +15,21 @@ const PROVIDERS_STATE_PATH = path.join(
 const PROVIDERS_CONFIG_PATH = path.join(MAGPIE_CONFIG_DIR, "providers.json");
 const QUOTAS_PATH = path.join(MAGPIE_CONFIG_DIR, "quotas.json");
 
+export type QuotaDisplayMode = "remaining" | "used";
+
 interface ProviderLogin {
   user?: string;
   active?: boolean;
   on?: boolean;
+}
+
+interface ProviderKeyEntry {
+  active?: boolean;
+  on?: boolean;
+  balance?: {
+    left?: number | null;
+    currency?: string;
+  };
 }
 
 interface ProviderStateEntry {
@@ -27,7 +38,9 @@ interface ProviderStateEntry {
   icon?: string;
   off?: boolean;
   ready?: boolean;
+  billingKind?: string;
   key?: { set?: boolean };
+  keyList?: ProviderKeyEntry[];
   account?: {
     user?: string;
     logins?: ProviderLogin[];
@@ -54,6 +67,8 @@ interface QuotaWindow {
   used?: number;
   resetsAt?: string;
   aside?: boolean;
+  balance?: number;
+  unit?: string;
 }
 
 interface QuotaRecord {
@@ -73,7 +88,10 @@ export interface ProviderQuotaItem {
   id: string;
   name: string;
   icon: Image.ImageLike;
+  kind: "percentage" | "balance" | "unknown";
   fraction?: number;
+  remainingFraction?: number;
+  isZeroBalance?: boolean;
   value: string;
   isStale: boolean;
 }
@@ -143,22 +161,63 @@ function pickQuotaRecord(
   return candidates[0].record;
 }
 
-function computeRemaining(
+function parseBalanceNumber(balanceText: string): number | null {
+  const match = balanceText.match(/-?\d[\d,]*(?:\.\d+)?/);
+  if (!match) return null;
+  const num = Number(match[0].replace(/,/g, ""));
+  return Number.isFinite(num) ? num : null;
+}
+
+function formatManualKeyBalance(keyList?: ProviderKeyEntry[]): string | null {
+  if (!Array.isArray(keyList) || keyList.length === 0) return null;
+  const target =
+    keyList.find((k) => k.active && k.balance?.left != null) ??
+    keyList.find((k) => k.balance?.left != null);
+  const left = target?.balance?.left;
+  if (typeof left !== "number" || !Number.isFinite(left)) return null;
+  const symbol = target?.balance?.currency?.toLowerCase() === "cny" ? "¥" : "$";
+  return `${symbol}${left.toFixed(2)}`;
+}
+
+function resolveBalanceText(
+  quota: QuotaRecord["quota"] | undefined,
+  manualKeyBalance: string | null,
+): string | null {
+  // 1. Direct balance string reported by Magpie (already includes exact currency/unit, e.g. "¥5.60", "$12.34").
+  const direct = quota?.balance?.trim();
+  if (direct) return direct;
+
+  // 2. Prepaid wallet window with explicit balance + unit.
+  const walletWindow = (quota?.windows ?? []).find(
+    (w) => typeof w.balance === "number" && Number.isFinite(w.balance),
+  );
+  if (walletWindow && typeof walletWindow.balance === "number") {
+    const formatted = Number.isInteger(walletWindow.balance)
+      ? String(walletWindow.balance)
+      : walletWindow.balance.toFixed(2);
+    return `${formatted}${walletWindow.unit ? ` ${walletWindow.unit}` : ""}`.trim();
+  }
+
+  // 3. Manual key balance configured in Magpie.
+  return manualKeyBalance;
+}
+
+function computePercentageQuota(
   windows: QuotaWindow[] | undefined,
   nowMs: number,
+  displayMode: QuotaDisplayMode,
 ): {
-  fraction?: number;
+  fraction: number;
+  remainingFraction: number;
   value: string;
   isStale: boolean;
-} {
+} | null {
   const valid = (windows ?? []).filter(
     (w): w is QuotaWindow & { used: number } =>
       typeof w.used === "number" && Number.isFinite(w.used),
   );
 
-  if (valid.length === 0) {
-    return { fraction: undefined, value: "—", isStale: false };
-  }
+  if (valid.length === 0) return null;
 
   // Primary windows are those without `aside: true` (e.g., Total credits, 5 hours, 7 days).
   const primary = valid.filter((w) => !w.aside);
@@ -181,17 +240,22 @@ function computeRemaining(
     }
   }
 
-  const remainingPct = clamp(100 - chosen.used, 0, 100);
+  const usedPct = clamp(chosen.used, 0, 100);
+  const remainingPct = clamp(100 - usedPct, 0, 100);
+  const shownPct = displayMode === "used" ? usedPct : remainingPct;
   const stale = isExpired(chosen);
 
   return {
-    fraction: remainingPct / 100,
-    value: `${Math.round(remainingPct)}%`,
+    fraction: shownPct / 100,
+    remainingFraction: remainingPct / 100,
+    value: `${Math.round(shownPct)}%`,
     isStale: stale,
   };
 }
 
-export function loadMagpieQuotas(): MagpieSnapshot {
+export function loadMagpieQuotas(
+  displayMode: QuotaDisplayMode = "remaining",
+): MagpieSnapshot {
   const hasConfigDir = fs.existsSync(MAGPIE_CONFIG_DIR);
   if (!hasConfigDir) {
     return { items: [], hasConfigDir: false };
@@ -209,6 +273,8 @@ export function loadMagpieQuotas(): MagpieSnapshot {
     name: string;
     iconKey?: string;
     activeUser?: string;
+    billingKind?: string;
+    manualKeyBalance: string | null;
   };
 
   const connected: NormalizedProvider[] = [];
@@ -222,6 +288,8 @@ export function loadMagpieQuotas(): MagpieSnapshot {
         name: p.name?.trim() || p.id,
         iconKey: p.icon,
         activeUser: activeLogin || p.account?.user,
+        billingKind: p.billingKind,
+        manualKeyBalance: formatManualKeyBalance(p.keyList),
       });
     }
   } else if (Array.isArray(configFile?.providers)) {
@@ -231,6 +299,7 @@ export function loadMagpieQuotas(): MagpieSnapshot {
         id: p.id,
         name: p.name?.trim() || p.id,
         iconKey: p.icon,
+        manualKeyBalance: null,
       });
     }
   }
@@ -244,18 +313,55 @@ export function loadMagpieQuotas(): MagpieSnapshot {
     const quota = quotaRecord?.quota;
     const displayName = provider.name || quota?.name || provider.id;
     const iconKey = provider.iconKey || quota?.icon;
-    const { fraction, value, isStale } = computeRemaining(
+    const icon = resolveProviderIcon(iconKey, provider.id);
+
+    const balanceText = resolveBalanceText(quota, provider.manualKeyBalance);
+    const percentage = computePercentageQuota(
       quota?.windows,
       nowMs,
+      displayMode,
     );
+
+    // Pay-as-you-go providers (or providers with only a balance) display balance aligned with Magpie's unit.
+    if (
+      (provider.billingKind === "payg" && balanceText) ||
+      (!percentage && balanceText)
+    ) {
+      const numericBalance = parseBalanceNumber(balanceText);
+      const isZeroBalance = numericBalance !== null && numericBalance <= 0;
+      return {
+        id: provider.id,
+        name: displayName,
+        icon,
+        kind: "balance",
+        fraction: isZeroBalance ? 0 : undefined,
+        isZeroBalance,
+        value: balanceText,
+        isStale: false,
+      };
+    }
+
+    if (percentage) {
+      return {
+        id: provider.id,
+        name: displayName,
+        icon,
+        kind: "percentage",
+        fraction: percentage.fraction,
+        remainingFraction: percentage.remainingFraction,
+        value: percentage.value,
+        isStale: percentage.isStale,
+      };
+    }
 
     return {
       id: provider.id,
       name: displayName,
-      icon: resolveProviderIcon(iconKey, provider.id),
-      fraction,
-      value,
-      isStale,
+      icon,
+      kind: "unknown",
+      fraction: undefined,
+      value: "—",
+      isStale: false,
     };
   });
 

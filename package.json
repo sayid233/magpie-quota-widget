@@ -19,8 +19,28 @@
     {
       "name": "magpie-quotas",
       "title": "Magpie Quotas",
-      "description": "Show remaining quota percentages for connected Magpie providers",
-      "interval": "1m"
+      "description": "Show remaining quota percentages and balances for connected Magpie providers",
+      "interval": "1m",
+      "preferences": [
+        {
+          "name": "quotaDisplayMode",
+          "title": "Percentage Display Mode",
+          "description": "Choose whether percentage quotas show remaining or used amount",
+          "type": "dropdown",
+          "required": false,
+          "default": "remaining",
+          "data": [
+            {
+              "title": "Remaining (%)",
+              "value": "remaining"
+            },
+            {
+              "title": "Used (%)",
+              "value": "used"
+            }
+          ]
+        }
+      ]
     }
   ],
   "dependencies": {
