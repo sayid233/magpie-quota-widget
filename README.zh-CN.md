@@ -11,7 +11,7 @@
   - **订阅 / 额度制供应商**：以圆环进度条和百分比显示，并按剩余比例自动着色（剩余 `> 30%` 绿色、`10%–30%` 橙色、`≤ 10%` 红色）。
   - **按量计费供应商**：直接显示余额，货币和单位与 Magpie 完全对齐（如 `¥5.60`、`$12.34`），余额 `≤ 0` 时自动标红提示。
 - **支持切换「剩余用量 / 已用量」**：可在 Widget 设置中随时切换百分比显示模式。
-- **纯本地读取（不请求上游接口）**：仅读取 Magpie 写在本机的文件（`~/.cache/magpie/providers-state.json`、`~/.config/magpie/providers.json`、`~/.config/magpie/quotas.json`），不会触发 Magpie 向模型供应商发额外请求。
+- **纯本地读取（零网络请求）**：仅读取 Magpie 写在本机的文件（`~/.cache/magpie/providers-state.json`、`~/.config/magpie/providers.json`、`~/.config/magpie/quotas.json`）并从本机 Magpie 程序中提取供应商图标（未找到时使用 Raycast 内置图标），不发任何网络请求。
 - **自动识别 & 多账号合并**：自动展示已启用且就绪的供应商，自动过滤已关闭供应商；同一供应商连接多个账号时合并为 1 项并优先取当前 `active` 账号。
 - **实时与后台刷新**：卡片显示期间监听本地文件变化实时更新，Raycast 隐藏时每 `1m` 后台静默刷新一次。
 - **跨平台**：支持 Windows 与 macOS。
