@@ -281,3 +281,55 @@ test("custom icons take precedence, skip executable lookup, and can disappear an
   assert.equal((await resolve(providers)).get("p").source, source);
   assert.equal(calls.stat, 1);
 });
+
+test("extracts and combines icons across multiple embedded ZIP archives", async (t) => {
+  const { exe, out, resolver, calls } = fixture(t);
+  const olderPng = Buffer.from("89504e470d0a1a0a00000001", "hex");
+  const newerPng = Buffer.from("89504e470d0a1a0a00000002", "hex");
+  const firstZip = archive([
+    ["alpha.png", 0, olderPng],
+    ["shared.png", 0, olderPng],
+    ["fallback.png", 0, olderPng],
+  ]);
+  const secondZip = archive([
+    ["beta.svg", 93, svg, zlib.zstdCompressSync(svg)],
+    ["shared.png", 0, newerPng],
+    ["fallback.png", 93, svg, Buffer.from("corrupt")],
+  ]);
+  // Separate archives across a 4 MiB block boundary to verify full-file scan.
+  fs.writeFileSync(
+    exe,
+    Buffer.concat([firstZip, Buffer.alloc(4 * 1024 * 1024), secondZip]),
+  );
+  // Simulate an older v2 stamp to confirm version bump triggers re-extraction.
+  const { size, mtimeMs } = fs.statSync(exe);
+  fs.writeFileSync(
+    path.join(out, ".stamp.json"),
+    JSON.stringify({
+      exePath: fs.realpathSync(exe),
+      size,
+      mtimeMs,
+      version: 2,
+      zstd: true,
+    }),
+  );
+
+  const icons = await resolver()([
+    { id: "alpha" },
+    { id: "beta" },
+    { id: "shared" },
+    { id: "fallback" },
+  ]);
+  assert.equal(calls.extract, 1);
+  assert.deepEqual(fs.readdirSync(out).sort(), [
+    ".stamp.json",
+    "alpha.png",
+    "beta.svg",
+    "fallback.png",
+    "shared.png",
+  ]);
+  assert.deepEqual(fs.readFileSync(icons.get("alpha").source), olderPng);
+  assert.ok(icons.get("beta").source.endsWith("beta.svg"));
+  assert.deepEqual(fs.readFileSync(icons.get("shared").source), newerPng);
+  assert.deepEqual(fs.readFileSync(icons.get("fallback").source), olderPng);
+});

@@ -351,3 +351,111 @@ test("skip disconnected entries, isolate corrupt logins and respect the twelve-i
   assert.equal(items[1].value, "100%");
   assert.equal(items.at(-1).id, "p10");
 });
+
+test("reject records under another key ID even when quota.user matches", () => {
+  const provider = {
+    ...payg,
+    ...member("alice"),
+    keyList: [
+      { id: "0123456789", active: true, on: true },
+      { id: "inactive-key", active: false, on: true },
+    ],
+  };
+  const quotas = {
+    "p/inactive-key": { at: now, quota: { user: "alice", balance: "$99" } },
+    "p/abcdef0123": { at: now, quota: { user: "alice", balance: "$88" } },
+  };
+  const { first, files } = fixture([provider], quotas);
+  assert.equal(first().value, "—");
+  files["quotas.json"]["p/0123456789"] = {
+    at: now - 10,
+    quota: { user: "alice", balance: "$12.50" },
+  };
+  assert.equal(first().value, "$12.50");
+  // Even when no key is active, a disabled key's suffix must not match login.
+  provider.keyList[0].active = false;
+  assert.equal(first().value, "—");
+});
+
+test("direct quota.balance reflects wallet window expiration", () => {
+  const windows = [{ balance: 25, unit: "credits", resetsAt: now }];
+  const { first } = fixture([{ ...payg, ...member("x") }], {
+    "p/x": { at: now, quota: { balance: "25 credits", windows } },
+  });
+  const expired = first();
+  assert.equal(expired.value, "25 credits");
+  assert.equal(expired.isStale, true);
+  assert.match(expired.tooltip, /reset/);
+  windows.push({ balance: 100, unit: "credits", resetsAt: now + 1000 });
+  const live = first();
+  assert.equal(live.value, "25 credits");
+  assert.equal(live.isStale, false);
+});
+
+test("malformed records for inactive keys or users do not discard valid active data", () => {
+  const keyA = { id: "0123456789", active: true, on: true };
+  const keyB = { id: "abcdef0123", active: false, on: true };
+  const { first, refresh, files } = fixture(
+    [{ ...payg, keyList: [keyA, keyB] }],
+    {
+      "p/balance abcdef0123456789": null,
+      "p/abcdef0123": { quota: null },
+      "p/other": "corrupt",
+      "p/balance 0123456789abcdef": { at: now, quota: { balance: "$4.20" } },
+    },
+  );
+  assert.equal(first().value, "$4.20");
+  assert.equal(first().isStale, false);
+  // Switching to the key whose record is malformed must still surface an error.
+  keyA.active = false;
+  keyB.active = true;
+  const failed = refresh();
+  assert.equal(failed.needsRetry, true);
+  assert.match(failed.error, /Invalid Magpie data/);
+  // Fixing the active key's record recovers cleanly even while other inactive junk remains.
+  files["quotas.json"]["p/balance abcdef0123456789"] = {
+    at: now,
+    quota: { balance: "$7.00" },
+  };
+  files["quotas.json"]["p/abcdef0123"] = {
+    at: now - 10,
+    quota: { balance: "$6.00" },
+  };
+  assert.equal(first().value, "$7.00");
+});
+
+test("fallback cache expires after 24 hours of persistent failures", () => {
+  const provider = member("alice");
+  const files = {
+    "providers-state.json": { providers: { providers: [provider] } },
+    "quotas.json": { "p/alice": record(30) },
+  };
+  const read = load("lib/magpie", {
+    "node:fs": {
+      existsSync: () => true,
+      readFileSync(file) {
+        const data = files[path.basename(file)];
+        if (data === undefined)
+          throw Object.assign(new Error(), { code: "ENOENT" });
+        return typeof data === "string" ? data : JSON.stringify(data);
+      },
+    },
+  }).createQuotaReader();
+
+  assert.equal(read("remaining", now).items[0].value, "70%");
+  files["quotas.json"] = "{";
+
+  // Repeated failures within 24 hours keep the last known reading without extending TTL.
+  const mid = read("remaining", now + day / 2);
+  assert.equal(mid.items[0].value, "70%");
+  assert.equal(mid.items[0].isStale, true);
+
+  const almost = read("remaining", now + day - 1);
+  assert.equal(almost.items[0].value, "70%");
+  assert.equal(almost.items[0].isStale, true);
+
+  // At 24 hours since the original cached reading, fallback expires.
+  const expired = read("remaining", now + day);
+  assert.deepEqual(expired.items, []);
+  assert.match(expired.error, /Invalid quotas\.json/);
+});
