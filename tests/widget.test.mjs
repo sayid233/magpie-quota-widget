@@ -140,3 +140,118 @@ test("repeated file changes faster than 500ms do not starve retry or keep widget
   );
   assert.ok(reads >= 2);
 });
+
+test("account switch during icon loading never commits the previous account snapshot", async () => {
+  const slots = [];
+  let cursor = 0;
+  let effectCleanup;
+  const watchers = [];
+  const stateHistory = [];
+
+  const reactMock = {
+    useState(initial) {
+      const idx = cursor++;
+      if (!(idx in slots)) {
+        slots[idx] = typeof initial === "function" ? initial() : initial;
+      }
+      return [
+        slots[idx],
+        (updater) => {
+          slots[idx] =
+            typeof updater === "function" ? updater(slots[idx]) : updater;
+          if (idx === 1) stateHistory.push(slots[idx]);
+        },
+      ];
+    },
+    useRef(initial) {
+      return { current: initial };
+    },
+    useCallback(fn) {
+      return fn;
+    },
+    useEffect(fn) {
+      effectCleanup = fn();
+    },
+  };
+
+  let currentAccount = "account-a";
+  let releaseIcons;
+  const iconBarrier = new Promise((resolve) => {
+    releaseIcons = resolve;
+  });
+
+  const widgetModule = load("widgets/magpie-quotas", {
+    react: reactMock,
+    "react/jsx-runtime": {
+      jsx: (type, props) => ({ type, props }),
+      jsxs: (type, props) => ({ type, props }),
+    },
+    "@raycast/api": {
+      Action: () => null,
+      ActionPanel: () => null,
+      Color: {
+        SecondaryText: "secondary",
+        Red: "red",
+        Orange: "orange",
+        Green: "green",
+      },
+      Icon: { ArrowClockwise: "refresh", AppWindow: "app", Plug: "plug" },
+      Widget: {
+        Gauges: Object.assign(() => null, {
+          Variant: { Ring: "ring" },
+          Item: () => null,
+        }),
+        EmptyState: () => null,
+      },
+      getPreferenceValues: () => ({ quotaDisplayMode: "remaining" }),
+    },
+    "node:fs": {
+      existsSync: () => true,
+      watch(_dir, listener) {
+        watchers.push(listener);
+        return { close() {} };
+      },
+    },
+    "../lib/icons": {
+      resolveProviderIcons: async (items) => {
+        await iconBarrier;
+        return new Map(items.map((item) => [item.id, `${item.id}-icon`]));
+      },
+    },
+    "../lib/magpie": {
+      MAGPIE_CACHE_DIR: "/cache",
+      MAGPIE_CONFIG_DIR: "/config",
+      createQuotaReader: () => () => ({
+        hasConfigDir: true,
+        needsRetry: false,
+        items: [
+          {
+            id: "openai",
+            name: "OpenAI",
+            kind: "percentage",
+            value: currentAccount === "account-a" ? "90%" : "25%",
+            isStale: false,
+            tooltip: currentAccount,
+          },
+        ],
+      }),
+    },
+  });
+
+  widgetModule.default();
+  // Switch account while icons are still loading (even before 300ms debounce fires).
+  currentAccount = "account-b";
+  watchers[1]("change", "providers-state.json");
+  releaseIcons();
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  } finally {
+    effectCleanup?.();
+  }
+
+  assert.ok(stateHistory.length >= 1);
+  assert.equal(stateHistory[0].isLoading, false);
+  assert.equal(stateHistory[0].snapshot.items[0].value, "25%");
+  assert.equal(stateHistory[0].snapshot.items[0].tooltip, "account-b");
+});
